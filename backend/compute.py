@@ -11,7 +11,7 @@ import pandas as pd
 
 from keywords import (
     extract_q3_subs,
-    extract_q7, extract_q8, extract_q9, extract_q9_personas,
+    extract_q7, extract_q8, extract_q9, extract_q9_personas_by_scope,
     extract_q10, extract_q11, extract_q11_issues, extract_q11_satisfaction,
     extract_q12, extract_q13, extract_q14,
     translate_label,
@@ -234,7 +234,7 @@ def _normalize_master_topic(series: pd.Series) -> pd.Series:
         m = difflib.get_close_matches(val, canonical_keys, n=1, cutoff=0.82)
         return m[0] if m else val
 
-    return clean.map(match)
+    return clean.map({value: match(value) for value in clean.unique()})
 
 
 def _normalize_sub_topics(series: pd.Series) -> pd.Series:
@@ -269,7 +269,7 @@ def _normalize_sub_topics(series: pd.Series) -> pd.Series:
         m = difflib.get_close_matches(val_lower, canonical_lower.keys(), n=1, cutoff=0.0)
         return canonical_lower[m[0]] if m else val
 
-    return clean.map(match)
+    return clean.map({value: match(value) for value in unique_vals} | {'': ''})
 
 
 _FB_POST_ID_RE = re.compile(r'/(?:posts|permalink)/(\d+)')
@@ -374,10 +374,8 @@ def compute_all(df: pd.DataFrame, skip_llm: bool = False):
         filled = df.loc[~sub_empty, ['mt_id', 'sub_topic']].dropna()
         if len(filled):
             mt_default = filled.groupby('mt_id')['sub_topic'].agg(lambda x: x.value_counts().index[0] if len(x) else None)
-            for idx in df[sub_empty].index:
-                mt = df.at[idx, 'mt_id']
-                if pd.notna(mt) and mt in mt_default.index:
-                    df.at[idx, 'sub_topic'] = mt_default[mt]
+            defaults = df.loc[sub_empty, 'mt_id'].map(mt_default)
+            df.loc[sub_empty, 'sub_topic'] = defaults.fillna(df.loc[sub_empty, 'sub_topic'])
     elif 'sub_topic' in df.columns:
         df['sub_topic'] = _normalize_sub_topics(df['sub_topic'])
 
@@ -439,14 +437,13 @@ def compute_all(df: pd.DataFrame, skip_llm: bool = False):
     rel['month'] = rel['created_date'].dt.to_period('M').astype(str).replace('NaT', None)
     months = sorted(m for m in rel['month'].dropna().unique() if m and m != 'NaT')
 
-    rel['week_start'] = rel['created_date'].dt.to_period('W').apply(
-        lambda p: p.start_time if p is not pd.NaT else None
-    )
-    week_starts = sorted(rel['week_start'].dropna().unique().tolist())
+    rel['week_start'] = rel['created_date'].dt.to_period('W').dt.start_time
+    weekly_counts = rel['week_start'].value_counts().sort_index()
+    week_starts = weekly_counts.index.tolist()
     weeks = [ws.strftime('%b %d').replace(' 0', ' ') for ws in week_starts]
 
     # Auto-detect spike weeks (volume > 1.5× average baseline)
-    weekly_totals = [int((rel['week_start'] == ws).sum()) for ws in week_starts]
+    weekly_totals = weekly_counts.tolist()
     q4_events = []
     if weekly_totals:
         avg = sum(weekly_totals) / len(weekly_totals)
@@ -541,18 +538,11 @@ def compute_all(df: pd.DataFrame, skip_llm: bool = False):
     q2_matrix_soa = {mt['id']: {p['id']: 0 for p in PERSONAS} for mt in MASTER_TOPICS}
     q2_matrix_ec  = {mt['id']: {p['id']: 0 for p in PERSONAS} for mt in MASTER_TOPICS}
     if 'mt_id' in rel.columns and 'persona_id' in rel.columns:
-        has_gid = 'group_id' in rel.columns
-        for _, row in rel.iterrows():
-            mid = row['mt_id']
-            pid = row['persona_id']
-            if pd.notna(mid) and pd.notna(pid) and mid in q2_matrix and pid in q2_matrix.get(mid, {}):
-                q2_matrix[mid][pid] += 1
-                if has_gid:
-                    gid = row['group_id']
-                    if gid in SOA_IDS:
-                        q2_matrix_soa[mid][pid] += 1
-                    elif gid in EC_IDS:
-                        q2_matrix_ec[mid][pid] += 1
+        for frame, matrix in ((rel, q2_matrix), (soa_rel_kpi, q2_matrix_soa), (ec_rel_kpi, q2_matrix_ec)):
+            counts = frame.groupby(['mt_id', 'persona_id'], sort=False, observed=True).size()
+            for (mid, pid), count in counts.items():
+                if mid in matrix and pid in matrix[mid]:
+                    matrix[mid][pid] = int(count)
 
     # ── Q3 ──────────────────────────────────────────────────────────────────
     seller_total   = sum(q2_matrix[mt['id']].get('p_seller_az', 0) + q2_matrix[mt['id']].get('p_seller_ot', 0)   for mt in MASTER_TOPICS)
@@ -671,30 +661,27 @@ def compute_all(df: pd.DataFrame, skip_llm: bool = False):
 
     # ── Q4 trends ───────────────────────────────────────────────────────────
     q4_trends = []
+    monthly_topic_counts = rel.groupby(['month', 'mt_id'], sort=False, observed=True).size()
     for i, mt in enumerate(MASTER_TOPICS):
-        pts = []
-        for m in months:
-            cnt = int(((rel['month'] == m) & (rel['mt_id'] == mt['id'])).sum()) if 'mt_id' in rel.columns else 0
-            pts.append(cnt)
+        pts = [int(monthly_topic_counts.get((month, mt['id']), 0)) for month in months]
         q4_trends.append({'id': mt['id'], 'vn': mt['vn'], 'en': mt['en'], 'points': pts, 'color': TC[i]})
 
     topic_totals = {mt['id']: int((rel['mt_id'] == mt['id']).sum()) if 'mt_id' in rel.columns else 0 for mt in MASTER_TOPICS}
     top4_ids = sorted(topic_totals, key=lambda x: -topic_totals[x])[:4]
     q4_weekly = []
+    weekly_topic_counts = rel.groupby(['week_start', 'mt_id'], sort=False, observed=True).size()
     for mt_id in top4_ids:
         mt    = next(m for m in MASTER_TOPICS if m['id'] == mt_id)
         color = TC[next(i for i, m in enumerate(MASTER_TOPICS) if m['id'] == mt_id)]
-        pts = []
-        for ws in week_starts:
-            mask = (rel['week_start'] == ws) & (rel['mt_id'] == mt_id) if 'mt_id' in rel.columns else pd.Series(False, index=rel.index)
-            pts.append(int(mask.sum()))
+        pts = [int(weekly_topic_counts.get((ws, mt_id), 0)) for ws in week_starts]
         q4_weekly.append({'id': mt_id, 'vn': mt['vn'], 'en': mt['en'], 'color': color, 'points': pts})
 
     # ── Q5/Q6 heatmap ───────────────────────────────────────────────────────
     neg_df = rel[rel['sentiment'] == 'negative'].copy() if 'sentiment' in rel.columns else rel.iloc[0:0].copy()
     neg_df['dow']  = neg_df['created_date'].dt.dayofweek
     neg_df['hour'] = neg_df['created_date'].dt.hour
-    heatmap = [[int(((neg_df['dow'] == d) & (neg_df['hour'] == h)).sum()) for h in range(24)] for d in range(7)]
+    negative_counts = neg_df.groupby(['dow', 'hour'], sort=False).size()
+    heatmap = [[int(negative_counts.get((day, hour), 0)) for hour in range(24)] for day in range(7)]
     q5_by_day  = [{'day': DAYS_VN[d], 'en': DAYS_EN[d], 'count': sum(heatmap[d])} for d in range(7)]
     q6_by_hour = [{'hour': h, 'count': sum(heatmap[d][h] for d in range(7))} for h in range(24)]
 
@@ -878,9 +865,9 @@ def compute_all(df: pd.DataFrame, skip_llm: bool = False):
     q10_subs_ec  = _product_sub_counts(ec_rel)
     q8_triggers, q8_persona, q8_trend    = extract_q8(soa_rel, months)     # SOA only
     q9_barriers  = extract_q9(rel)
-    q9_personas      = extract_q9_personas(rel)
-    q9_personas_soa  = extract_q9_personas(soa_rel)
-    q9_personas_ec   = extract_q9_personas(ec_rel)
+    q9_personas, q9_personas_soa, q9_personas_ec = extract_q9_personas_by_scope(
+        rel, (None, SOA_IDS, EC_IDS),
+    )
 
     # ── Q9 Top 10 most-discussed threads ────────────────────────────────
     # A thread = 1 post + all its comments. Rows are tagged via `Type`:
@@ -975,7 +962,7 @@ def compute_all(df: pd.DataFrame, skip_llm: bool = False):
 
     # Weekly Q10 trend — use real 'Product Category' column if populated,
     # otherwise fall back to keyword matching on content
-    from keywords import Q10_CATEGORY_KW, _column_populated
+    from keywords import Q10_CATEGORY_KW, _column_populated, _mask_any
     q10_weeks  = weeks
     q10_weekly = []
     COLORS10 = ['oklch(0.60 0.20 25)','oklch(0.68 0.17 50)','oklch(0.75 0.17 90)',
@@ -995,23 +982,12 @@ def compute_all(df: pd.DataFrame, skip_llm: bool = False):
                 match = pc_col == cat['name']
         else:
             kws = Q10_CATEGORY_KW.get(cat['name'], [])
-            parts = []
-            for k in kws:
-                kesc = re.escape(k.lower())
-                if len(k) <= 6 and ' ' not in k:
-                    parts.append(r'\b' + kesc + r'\b')
-                else:
-                    parts.append(kesc)
-            pattern = '|'.join(parts) if parts else None
-            match = content_lc.str.contains(pattern, regex=True, na=False) if pattern is not None and not content_lc.empty else None
+            match = _mask_any(content_lc, kws) if kws and not content_lc.empty else None
 
-        pts = []
-        for ws in week_starts:
-            if match is None:
-                pts.append(0)
-            else:
-                week_mask = rel['week_start'] == ws
-                pts.append(int((match & week_mask).sum()))
+        pts = (
+            rel.loc[match, 'week_start'].value_counts().reindex(week_starts, fill_value=0).tolist()
+            if match is not None else [0] * len(week_starts)
+        )
         q10_weekly.append({
             'name':   cat['name'],
             'en':     translate_label(cat['name']),

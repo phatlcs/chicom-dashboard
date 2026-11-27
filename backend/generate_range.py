@@ -8,6 +8,7 @@ Writes nextjs/public/<out_slug>.html
 import sys
 import os
 import json
+from contextlib import closing
 import pandas as pd
 import psycopg2
 
@@ -45,21 +46,23 @@ def main():
     start, end, slug = sys.argv[1], sys.argv[2], sys.argv[3]
     with_insights = len(sys.argv) > 4 and sys.argv[4] == "insights"
 
-    conn = psycopg2.connect(dbname="chicom_dashboard", user="postgres", host="localhost")
-    cur = conn.cursor()
-    cur.execute("""
-        SELECT id::text, group_id, created_date, content, master_topic,
-               sub_topic, persona, sentiment, is_relevant, batch_label,
-               post_type, post_id
-        FROM pooled_posts_all
-        WHERE created_date BETWEEN %s::date AND %s::date
-    """, (start, end))
-    rows = cur.fetchall()
-    cols = [d[0] for d in cur.description]
-    cur.close(); conn.close()
+    with closing(psycopg2.connect(dbname="chicom_dashboard", user="postgres", host="localhost")) as conn:
+        # A server-side cursor transfers batches without retaining the full
+        # result in libpq while pandas builds the report frame.
+        with conn.cursor(name="custom_report_posts") as cur:
+            cur.execute("""
+                SELECT id::text AS id, group_id, created_date, content, master_topic,
+                       sub_topic, persona, sentiment, is_relevant AS relevant, batch_label,
+                       post_type, post_id
+                FROM pooled_posts_all
+                WHERE created_date >= %s::date
+                  AND created_date < (%s::date + 1)
+            """, (start, end))
+            rows = list(cur)
+            cols = [column[0] for column in cur.description]
 
     df = pd.DataFrame(rows, columns=cols)
-    df = df.rename(columns={"is_relevant": "relevant"})
+    del rows
 
     if df.empty:
         print(f"No data for {start} to {end}", file=sys.stderr)

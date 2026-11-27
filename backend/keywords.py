@@ -635,16 +635,8 @@ def _extract(content_series: pd.Series, keyword_map: dict) -> list:
     text = content_series.fillna('').str.lower()
     results = []
     for label, keywords in keyword_map.items():
-        parts = []
-        for k in keywords:
-            esc = re.escape(k.lower())
-            # Use \b for short single-word tokens (no spaces, ≤ 6 chars)
-            if len(k) <= 6 and ' ' not in k:
-                parts.append(r'\b' + esc + r'\b')
-            else:
-                parts.append(esc)
-        pattern = '|'.join(parts)
-        count = int(text.str.contains(pattern, regex=True, na=False).sum())
+        matches = _mask_any(text, keywords) if keywords else text.notna()
+        count = int(matches.sum())
         results.append({'vn': label, 'name': label, 'en': translate_label(label),
                         'count': count})
     results.sort(key=lambda x: -x['count'])
@@ -701,6 +693,10 @@ def extract_q9(df: pd.DataFrame):
 
 
 def extract_q9_personas(df: pd.DataFrame) -> dict:
+    return extract_q9_personas_by_scope(df, (None,))[0]
+
+
+def extract_q9_personas_by_scope(df: pd.DataFrame, scopes) -> list[dict]:
     """
     Q9 — persona breakdown of active participants in Q7 (join-trigger) and
     Q8 (abandonment-signal) posts. Returns two arrays of {name, count, color}
@@ -721,42 +717,39 @@ def extract_q9_personas(df: pd.DataFrame) -> dict:
     q7_kw = []
     for kws in list(Q7_TRIGGER_KW.values()) + list(Q7_BENEFIT_KW.values()):
         q7_kw.extend(kws)
-    q7_parts = []
-    for k in q7_kw:
-        esc = re.escape(k.lower())
-        if len(k) <= 6 and ' ' not in k:
-            q7_parts.append(r'\b' + esc + r'\b')
-        else:
-            q7_parts.append(esc)
-    q7_mask = text.str.contains('|'.join(q7_parts), regex=True, na=False)
+    q7_mask = _mask_any(text, q7_kw)
 
     # Q8-like posts: negative sentiment + abandonment keyword (or just negative if no keywords hit)
     q8_kw = []
     for kws in Q8_TRIGGER_KW.values():
         q8_kw.extend(kws)
-    q8_parts = []
-    for k in q8_kw:
-        esc = re.escape(k.lower())
-        if len(k) <= 6 and ' ' not in k:
-            q8_parts.append(r'\b' + esc + r'\b')
-        else:
-            q8_parts.append(esc)
-    q8_text_mask = text.str.contains('|'.join(q8_parts), regex=True, na=False)
     neg_mask = df['sentiment'] == 'negative' if 'sentiment' in df.columns else pd.Series(False, index=df.index)
-    q8_mask = q8_text_mask & neg_mask
+    negative_text = text[neg_mask]
+    q8_matches = _mask_any(negative_text, q8_kw)
 
-    def _persona_breakdown(mask):
-        sub = df[mask]
-        counts = sub['persona'].value_counts() if 'persona' in sub.columns else pd.Series(dtype=int)
+    def _persona_breakdown(frame, mask, group_ids):
+        columns = ['persona', 'group_id'] if 'group_id' in frame.columns else ['persona']
+        if 'persona' not in frame.columns:
+            return []
+        matched = frame.loc[mask, columns]
+        if group_ids is not None:
+            if 'group_id' not in matched.columns:
+                return []
+            matched = matched[matched['group_id'].isin(group_ids)]
+        counts = matched['persona'].value_counts()
         return [
             {'name': str(p), 'count': int(c), 'color': COLORS[i % len(COLORS)]}
             for i, (p, c) in enumerate(counts.items())
         ]
 
-    return {
-        'q7': _persona_breakdown(q7_mask),
-        'q8': _persona_breakdown(q8_mask),
-    }
+    negative = df[neg_mask]
+    return [
+        {
+            'q7': _persona_breakdown(df, q7_mask, group_ids),
+            'q8': _persona_breakdown(negative, q8_matches, group_ids),
+        }
+        for group_ids in scopes
+    ]
 
 
 def extract_q10(df: pd.DataFrame):
@@ -787,22 +780,42 @@ SEEK_PHRASES = [
 ]
 
 
-def _build_pattern(keywords):
-    parts = []
-    for k in keywords:
-        esc = re.escape(k.lower())
-        if len(k) <= 6 and ' ' not in k:
-            parts.append(r'\b' + esc + r'\b')
-        else:
-            parts.append(esc)
-    return '|'.join(parts) if parts else None
+def _word_char(char):
+    return char == '_' or char.isalnum()
 
 
 def _mask_any(text_lower: pd.Series, keywords) -> pd.Series:
-    pattern = _build_pattern(keywords)
-    if not pattern:
-        return pd.Series(False, index=text_lower.index)
-    return text_lower.str.contains(pattern, regex=True, na=False)
+    """Match literal phrases and preserve Python regex word boundaries for short tokens."""
+    phrases = []
+    tokens = []
+    match_boundary = False
+    for keyword in keywords:
+        term = keyword.lower()
+        if not term:
+            match_boundary = True
+        elif len(keyword) <= 6 and ' ' not in keyword:
+            tokens.append((term, len(term), _word_char(term[0]), _word_char(term[-1])))
+        else:
+            phrases.append(term)
+
+    def matches(text):
+        if not isinstance(text, str):
+            return False
+        for phrase in phrases:
+            if phrase in text:
+                return True
+        for term, length, first_is_word, last_is_word in tokens:
+            start = text.find(term)
+            while start != -1:
+                end = start + length
+                before_is_word = start > 0 and _word_char(text[start - 1])
+                after_is_word = end < len(text) and _word_char(text[end])
+                if first_is_word != before_is_word and last_is_word != after_is_word:
+                    return True
+                start = text.find(term, start + 1)
+        return match_boundary and any(_word_char(char) for char in text)
+
+    return text_lower.map(matches).astype(bool)
 
 
 def _sentiment_masks(df: pd.DataFrame):
@@ -961,15 +974,7 @@ def extract_q3_subs(df: pd.DataFrame) -> list:
     text = df['content'].fillna('').str.lower()
     results = []
     for label, keywords in Q3_SUB_KW.items():
-        parts = []
-        for k in keywords:
-            esc = re.escape(k.lower())
-            if len(k) <= 6 and ' ' not in k:
-                parts.append(r'\b' + esc + r'\b')
-            else:
-                parts.append(esc)
-        pattern = '|'.join(parts)
-        match = text.str.contains(pattern, regex=True, na=False)
+        match = _mask_any(text, keywords)
         s_cnt = int((match & is_seller).sum())
         p_cnt = int((match & is_prospect).sum())
         spct = round(s_cnt / total_sellers   * 100, 2)

@@ -102,7 +102,8 @@ def query_rows(start, end):
                sub_topic, persona, sentiment, is_relevant, batch_label,
                post_type, post_id
         FROM pooled_posts_all
-        WHERE created_date BETWEEN %s::date AND %s::date
+        WHERE created_date >= %s::date
+          AND created_date < (%s::date + 1)
     """, (start, end))
     rows = cur.fetchall()
     cols = [d[0] for d in cur.description]

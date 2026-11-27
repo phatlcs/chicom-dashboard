@@ -22,6 +22,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -560,6 +561,7 @@ def generate_insights_for_all_qs(
     expert_results: dict = {}
     hits = 0
     misses = 0
+    pending = []
     t0 = time.time()
 
     # Knowledge-base context for this report — only articles matching the
@@ -599,17 +601,28 @@ def generate_insights_for_all_qs(
             hits += 1
             continue
 
-        structured = _call_claude(title, payload, api_key)
-        if structured:
-            cache[q_id] = {"hash": key, "expert": structured}
-            expert_results[q_id] = structured
-            findings = structured.get("findings", [])
-            plain_results[q_id] = findings[0].get("html", "") if findings else ""
-            misses += 1
-        else:
-            cache.pop(q_id, None)
-            expert_results[q_id] = None
-            plain_results[q_id] = None
+        # Reserve the question's position so cache hits and misses retain
+        # the report's original question order.
+        expert_results[q_id] = None
+        plain_results[q_id] = None
+        pending.append((q_id, key, title, payload))
+
+    if pending:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            requests = [
+                pool.submit(_call_claude, title, payload, api_key)
+                for _, _, title, payload in pending
+            ]
+            for (q_id, key, _, _), request in zip(pending, requests):
+                structured = request.result()
+                if structured:
+                    cache[q_id] = {"hash": key, "expert": structured}
+                    expert_results[q_id] = structured
+                    findings = structured.get("findings", [])
+                    plain_results[q_id] = findings[0].get("html", "") if findings else ""
+                    misses += 1
+                else:
+                    cache.pop(q_id, None)
 
     _save_cache(cache)
     
