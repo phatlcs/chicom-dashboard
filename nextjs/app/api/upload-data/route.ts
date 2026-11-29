@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { execSync } from 'child_process'
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { promisify } from 'node:util'
 import { writeFileSync, unlinkSync, existsSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
+
+const runFile = promisify(execFile)
 
 export async function POST(req: NextRequest) {
   let tmpPath = ''
@@ -14,7 +18,7 @@ export async function POST(req: NextRequest) {
     }
 
     const ext = file.name.endsWith('.xlsx') || file.name.endsWith('.xls') ? '.xlsx' : '.csv'
-    tmpPath = join(tmpdir(), `boost_upload_${Date.now()}${ext}`)
+    tmpPath = join(tmpdir(), `boost_upload_${randomUUID()}${ext}`)
 
     const bytes = await file.arrayBuffer()
     writeFileSync(tmpPath, Buffer.from(bytes))
@@ -26,20 +30,23 @@ export async function POST(req: NextRequest) {
 
     let stdout = ''
     try {
-      stdout = execSync(
-        `python3.9 "${script}" "${tmpPath}" "${batchLabel}"`,
-        { cwd: root, timeout: 120_000, encoding: 'utf-8' }
-      ).trim()
+      const result = await runFile(
+        process.env.REPORT_PYTHON || 'python3.9',
+        [script, tmpPath, batchLabel],
+        { cwd: root, timeout: 120_000, killSignal: 'SIGKILL', encoding: 'utf8' },
+      )
+      stdout = result.stdout.trim()
     } catch (err: any) {
       const msg = err.stderr || err.message || 'Import script failed'
       return NextResponse.json({ error: msg }, { status: 500 })
     }
 
     // stdout format: OK:<inserted>:<skipped>:<total>:<errors>
-    if (!stdout.startsWith('OK:')) {
+    const result = stdout.split('\n').reverse().find(line => line.startsWith('OK:'))
+    if (!result) {
       return NextResponse.json({ error: stdout }, { status: 500 })
     }
-    const [, inserted, skipped, total, errors] = stdout.split(':')
+    const [, inserted, skipped, total, errors] = result.split(':')
     return NextResponse.json({
       status: 'success',
       inserted: Number(inserted),

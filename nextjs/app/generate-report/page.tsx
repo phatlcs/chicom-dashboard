@@ -251,7 +251,7 @@ export default function GenerateReportPage() {
           <h2 className="text-lg font-bold text-gray-900 mb-1">Upload Data</h2>
           <p className="text-sm text-gray-500 mb-4">
             Upload a CSV or XLSX file to add new records to the database.
-            Duplicate <code className="bg-gray-100 px-1 rounded">post_id</code> entries are skipped automatically.
+            Uploads are spam-filtered and keep both relevant and excluded mentions. Duplicate <code className="bg-gray-100 px-1 rounded">post_id</code> entries are skipped automatically.
             Required columns: <code className="bg-gray-100 px-1 rounded">post_id, group_id, created_date, content</code>.
           </p>
 

@@ -29,8 +29,6 @@ DEFAULT_RAW_FILE = 'docs/all_groups_final_v2.xlsx'
 
 BLACKLIST_DIR = FOLDER / 'output' / 'blacklist'
 FILTERED_DIR  = FOLDER / 'output' / 'filtered'
-BLACKLIST_DIR.mkdir(parents=True, exist_ok=True)
-FILTERED_DIR.mkdir(parents=True, exist_ok=True)
 
 BLACKLIST_PATH = BLACKLIST_DIR / 'blacklist.xlsx'
 WHITELIST_PATH = BLACKLIST_DIR / 'white_list.xlsx'
@@ -120,34 +118,21 @@ PHONE_RE = re.compile(r'0\d{1,3}[\s.\-]\d{1,4}[\s.\-]\d{3,5}|0\d{9}')
 ATTACHMENT_RE = re.compile(r'^with attachments?:\s*(https?://\S+)?\s*$', re.IGNORECASE)
 
 
-def run(raw_xlsx_path: str | Path = None) -> Tuple[Path, Path]:
-    """
-    Run the spam filter on the given xlsx/csv. Returns (annotated_csv, cleaned_csv).
-    """
-    _ensure_packages()
+def filter_posts(
+    df_raw: pd.DataFrame, *, already_irrelevant: pd.Series | None = None
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Annotate every row and return the annotated data and detected blacklist."""
     import pandas as pd
     import emoji
 
-    raw_path = Path(raw_xlsx_path) if raw_xlsx_path else (FOLDER / DEFAULT_RAW_FILE)
-    if not raw_path.is_absolute():
-        raw_path = FOLDER / raw_path
-
-    # Whitelist
-    if not WHITELIST_PATH.exists():
-        pd.DataFrame(DEFAULT_WHITELIST).to_excel(WHITELIST_PATH, index=False)
-    df_whitelist = pd.read_excel(WHITELIST_PATH)
-    whitelist_domains = set(df_whitelist['domain'].str.lower().str.strip())
+    if WHITELIST_PATH.is_file():
+        whitelist = pd.read_excel(WHITELIST_PATH)
+    else:
+        whitelist = pd.DataFrame(DEFAULT_WHITELIST)
+    whitelist_domains = set(whitelist['domain'].str.lower().str.strip())
 
     def is_whitelisted(domain: str) -> bool:
         return any(domain == wd or domain.endswith('.' + wd) for wd in whitelist_domains)
-
-    # Load raw
-    print(f'[spam] Reading {raw_path.name}…')
-    if raw_path.suffix.lower() in ('.csv', '.txt'):
-        df_raw = pd.read_csv(raw_path, encoding='utf-8-sig', low_memory=False)
-    else:
-        df_raw = pd.read_excel(raw_path, sheet_name=0)
-    print(f'[spam]   {len(df_raw):,} rows × {len(df_raw.columns)} cols')
 
     # Domain scan
     url_rows: list[str] = []
@@ -163,23 +148,23 @@ def run(raw_xlsx_path: str | Path = None) -> Tuple[Path, Path]:
     def count_visual_emoji(text: str) -> int:
         return sum(1 for ch in str(text) if ch in emoji.EMOJI_DATA or ch in VISUAL_SYMBOLS)
 
-    def detect_spam(row):
-        content = str(row.get('content', '') or '').strip()
+    def detect_spam(value):
+        content = str(value).strip()
         score = 0
         reasons: list[str] = []
         content_lower = content.lower()
 
         if len(content) < 2:
-            return pd.Series({'spam_score': 10, 'is_spam': True,
-                              'spam_category': 'low_value', 'spam_reasons': 'too_short'})
+            return {'spam_score': 10, 'is_spam': True,
+                    'spam_category': 'low_value', 'spam_reasons': 'too_short'}
 
         stripped = re.sub(r'https?://\S+', '', content).strip()
         if ATTACHMENT_RE.match(content) or (
             'with attachment' in content_lower
             and len(stripped.replace('with attachments:', '').replace('with attachment:', '').strip()) < 3
         ):
-            return pd.Series({'spam_score': 10, 'is_spam': True,
-                              'spam_category': 'attachment_only', 'spam_reasons': 'attachment_only'})
+            return {'spam_score': 10, 'is_spam': True,
+                    'spam_category': 'attachment_only', 'spam_reasons': 'attachment_only'}
 
         for url in re.findall(r'https?://\S+|www\.\S+', content, re.IGNORECASE):
             d = _extract_domain(url)
@@ -240,16 +225,20 @@ def run(raw_xlsx_path: str | Path = None) -> Tuple[Path, Path]:
         else:
             category = ''
 
-        return pd.Series({
+        return {
             'spam_score': score, 'is_spam': is_spam,
             'spam_category': category, 'spam_reasons': ', '.join(reasons),
-        })
+        }
 
     print('[spam] Detecting…')
-    detection = df_raw.apply(detect_spam, axis=1)
+    detection = pd.DataFrame(
+        (detect_spam(value) for value in df_raw['content'].fillna('')),
+        index=df_raw.index,
+        columns=['spam_score', 'is_spam', 'spam_category', 'spam_reasons'],
+    )
     df_detected = pd.concat([df_raw, detection], axis=1)
-    flagged = df_detected[df_detected['is_spam']]
-    print(f'[spam]   Flagged {len(flagged):,} ({len(flagged)/len(df_detected)*100:.1f}%)')
+    flagged = df_detected.loc[detection['is_spam'].astype(bool)]
+    print(f'[spam]   Flagged {len(flagged):,} ({len(flagged)/max(1, len(df_detected))*100:.1f}%)')
 
     # Save blacklist
     blacklist_df = flagged[['id', 'spam_category', 'spam_score', 'spam_reasons',
@@ -257,13 +246,15 @@ def run(raw_xlsx_path: str | Path = None) -> Tuple[Path, Path]:
     blacklist_df.columns = ['id', 'irrelevant_type', 'spam_score', 'detection_reasons',
                             'Type', 'created_date', 'content']
     blacklist_df['source'] = 'auto'
-    blacklist_df.to_excel(BLACKLIST_PATH, index=False)
 
     # Apply + dedupe
     df2 = df_raw.copy()
     bl_map = dict(zip(blacklist_df['id'].astype(str), blacklist_df['irrelevant_type'].astype(str)))
     df2['irrelevant_type'] = df2['id'].astype(str).map(bl_map).fillna('')
     df2['relevant'] = ~df2['id'].astype(str).isin(bl_map)
+    if already_irrelevant is not None:
+        df2.loc[already_irrelevant, 'relevant'] = False
+        df2.loc[already_irrelevant & df2['irrelevant_type'].eq(''), 'irrelevant_type'] = 'source_tag'
 
     spam_content = set(df2.loc[~df2['relevant'], 'content'].dropna())
     clean_idx = df2[df2['relevant']].index
@@ -282,7 +273,33 @@ def run(raw_xlsx_path: str | Path = None) -> Tuple[Path, Path]:
 
     n_removed = (~df2['relevant']).sum()
     n_clean   = df2['relevant'].sum()
-    print(f'[spam]   Removed {n_removed:,} · {n_clean:,} clean ({n_clean/len(df2)*100:.1f}%)')
+    print(f'[spam]   Removed {n_removed:,} · {n_clean:,} clean ({n_clean/max(1, len(df2))*100:.1f}%)')
+
+    return df2, blacklist_df
+
+
+def run(raw_xlsx_path: str | Path = None) -> Tuple[Path, Path]:
+    """Filter an input file and save both annotated and cleaned exports."""
+    _ensure_packages()
+    import pandas as pd
+
+    raw_path = Path(raw_xlsx_path) if raw_xlsx_path else FOLDER / DEFAULT_RAW_FILE
+    if not raw_path.is_absolute():
+        raw_path = FOLDER / raw_path
+
+    BLACKLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+    FILTERED_DIR.mkdir(parents=True, exist_ok=True)
+    if not WHITELIST_PATH.exists():
+        pd.DataFrame(DEFAULT_WHITELIST).to_excel(WHITELIST_PATH, index=False)
+
+    print(f'[spam] Reading {raw_path.name}?')
+    if raw_path.suffix.lower() in ('.csv', '.txt'):
+        df_raw = pd.read_csv(raw_path, encoding='utf-8-sig', low_memory=False)
+    else:
+        df_raw = pd.read_excel(raw_path, sheet_name=0)
+    print(f'[spam]   {len(df_raw):,} rows ? {len(df_raw.columns)} cols')
+    df2, blacklist = filter_posts(df_raw)
+    blacklist.to_excel(BLACKLIST_PATH, index=False)
 
     # Emit
     base = raw_path.stem

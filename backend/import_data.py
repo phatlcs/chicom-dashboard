@@ -8,10 +8,13 @@ Output: OK:<inserted>:<skipped>:<total>  (stdout)
 """
 import sys
 import os
-import json
+from pathlib import Path
 
 import pandas as pd
 import psycopg2
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from run_spam_filter import filter_posts
 
 # Canonical column names and their accepted aliases
 COL_ALIASES = {
@@ -31,13 +34,16 @@ def _remap_columns(df: pd.DataFrame) -> pd.DataFrame:
                     break
     return df.rename(columns=rename)
 
-def coerce_bool(val) -> bool:
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, (int, float)):
-        return bool(val)
-    s = str(val).strip().lower()
-    return s in ('1', 'true', 'yes', 't')
+def apply_relevance_filter(df: pd.DataFrame) -> pd.Series:
+    posts = df[['post_id', 'created_date', 'content', 'post_type']].rename(
+        columns={'post_id': 'id', 'post_type': 'Type'}
+    )
+    tags = df.get('is_relevant', pd.Series(index=df.index, dtype=object))
+    excluded = tags.astype(str).str.strip().str.lower().isin(
+        {'false', '0', '0.0', 'no', 'n', 'f', 'irrelevant'}
+    )
+    annotated, _ = filter_posts(posts, already_irrelevant=posts['id'].isin(posts.loc[excluded, 'id']))
+    return annotated['relevant']
 
 def main():
     if len(sys.argv) < 2:
@@ -72,9 +78,8 @@ def main():
         sys.exit(1)
 
     # --- normalise ---
-    df['post_id'] = df['post_id'].astype(str).str.strip()
+    df['post_id'] = df['post_id'].astype('string').str.strip()
     df['created_date'] = pd.to_datetime(df['created_date'], errors='coerce')
-    df['is_relevant'] = df['is_relevant'].apply(coerce_bool) if 'is_relevant' in df.columns else True
 
     # Map Type → post_type before optional-column defaults
     if 'Type' in df.columns and 'post_type' not in df.columns:
@@ -88,7 +93,8 @@ def main():
     df['batch_label'] = df['batch_label'].fillna(batch_label)
 
     # Drop rows with no post_id or bad date
-    df = df[df['post_id'].notna() & (df['post_id'] != '') & df['created_date'].notna()]
+    df = df[df['post_id'].notna() & (df['post_id'] != '') & df['created_date'].notna()].copy()
+    df['is_relevant'] = apply_relevance_filter(df)
 
     # --- insert ---
     try:
@@ -119,7 +125,7 @@ def main():
                     str(row['sub_topic']) if pd.notna(row.get('sub_topic')) else None,
                     str(row['persona']) if pd.notna(row.get('persona')) else None,
                     str(row['sentiment']) if pd.notna(row.get('sentiment')) else None,
-                    coerce_bool(row['is_relevant']),
+                    bool(row['is_relevant']),
                     str(row['batch_label']) if pd.notna(row.get('batch_label')) else batch_label,
                     str(row['post_type']) if pd.notna(row.get('post_type')) else None,
                 ),
