@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { execSync } from 'child_process'
+import { acquireReport, generateReport, releaseReport, reportBusy } from '@/lib/report-generation'
 import { join } from 'path'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 
@@ -37,32 +37,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ status: 'error', message: 'Invalid date format' }, { status: 400 })
   }
 
-  const reports = loadReports()
-  const baseSlug = slugify(name)
-  const existingSlugs = new Set(reports.map((r: any) => r.slug))
-  let slug = baseSlug
-  let n = 1
-  while (existingSlugs.has(slug)) {
-    slug = `${baseSlug}-${n}`
-    n++
+  if (!acquireReport()) {
+    return NextResponse.json({ status: 'error', message: reportBusy }, { status: 409 })
   }
 
-  const root = process.cwd()
-  const projectRoot = join(root, '..')
-  const script = join(projectRoot, 'backend', 'generate_range.py')
-
   try {
-    const out = execSync(
-      `python3.9 "${script}" "${timeStart}" "${timeEnd}" "${slug}" insights`,
-      { cwd: root, timeout: 300000, encoding: 'utf-8' }
-    ).trim()
+    const reports = loadReports()
+    const baseSlug = slugify(name)
+    const existingSlugs = new Set(reports.map((r: any) => r.slug))
+    let slug = baseSlug
+    let n = 1
+    while (existingSlugs.has(slug)) {
+      slug = `${baseSlug}-${n}`
+      n++
+    }
+
+    const out = await generateReport('generate_range.py', [timeStart, timeEnd, slug, 'insights'])
 
     const okLine = out.split('\n').find(l => l.startsWith('OK:'))
     if (!okLine) {
       return NextResponse.json({ status: 'error', message: out }, { status: 500 })
     }
 
-    const [, , total, relevant] = okLine.split(':')
+    const [total, relevant] = okLine.split(':').slice(-2)
 
     reports.unshift({
       slug,
@@ -79,6 +76,8 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ status: 'success', slug, total: Number(total), relevant: Number(relevant) })
   } catch (e: any) {
-    return NextResponse.json({ status: 'error', message: e.stderr ?? e.message }, { status: 500 })
+    return NextResponse.json({ status: 'error', message: e.stderr || e.message }, { status: 500 })
+  } finally {
+    releaseReport()
   }
 }

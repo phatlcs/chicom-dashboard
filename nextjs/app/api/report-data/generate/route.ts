@@ -1,15 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { execSync } from 'child_process'
-import { join } from 'path'
+import { acquireReport, generateReport, releaseReport, reportBusy } from '@/lib/report-generation'
 import { AUTH_COOKIE, getRoleFromToken } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
-
-// Experimental v2 generate: runs backend/report_store.py which computes the
-// Q1..Q14 aggregates and persists ONE row into report_data (NO static HTML is
-// written — that's the old system). The new slug is served back dynamically
-// from the DB by GET /report-v2/<slug>. Old /api/generate is untouched.
-let generating = false
 
 export async function POST(req: NextRequest) {
   const role = getRoleFromToken(req.cookies.get(AUTH_COOKIE)?.value)
@@ -25,8 +18,6 @@ export async function POST(req: NextRequest) {
   }
 
   const { start, end, slug } = body
-  // Free-form name is interpolated into a shell command below — restrict to a
-  // safe charset so it can't inject anything.
   const reportName = String(body.reportName || slug || '')
     .replace(/[^a-zA-Z0-9À-ỹà-ỳ\u00C0-\u017F \-/.,()]/g, ' ')
     .trim()
@@ -43,19 +34,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid slug (a-z 0-9 _ -)' }, { status: 400 })
   }
 
-  if (generating) {
-    return NextResponse.json({ error: 'A report is already being generated — please wait' }, { status: 409 })
+  if (!acquireReport()) {
+    return NextResponse.json({ error: reportBusy }, { status: 409 })
   }
-  generating = true
-
-  const projectRoot = join(process.cwd(), '..')
-  const script = join(projectRoot, 'backend', 'report_store.py')
 
   try {
-    const args = [`python3.9`, script, start, end, slug, reportName || slug]
+    const args = [start, end, slug, reportName || slug]
     if (!withInsights) args.push('--no-llm')
-    const cmd = args.map(a => `"${a}"`).join(' ')
-    const out = execSync(cmd, { cwd: process.cwd(), timeout: 420000, encoding: 'utf-8' }).trim()
+    const out = await generateReport('report_store.py', args, 420000)
 
     const storedLine = out.split('\n').find(l => l.startsWith('STORED:'))
     if (!storedLine) {
@@ -78,8 +64,8 @@ export async function POST(req: NextRequest) {
       viewUrl: `/report-v2/${slug}`,
     })
   } catch (e: any) {
-    return NextResponse.json({ error: e.stderr ?? e.message }, { status: 500 })
+    return NextResponse.json({ error: e.stderr || e.message }, { status: 500 })
   } finally {
-    generating = false
+    releaseReport()
   }
 }

@@ -8,6 +8,7 @@ Writes nextjs/public/<out_slug>.html
 import sys
 import os
 import json
+import tempfile
 from contextlib import closing
 import pandas as pd
 import psycopg2
@@ -119,8 +120,18 @@ def main():
     out_dir = os.path.join(ROOT, "nextjs", "public")
     os.makedirs(out_dir, exist_ok=True)
     html_path = os.path.join(out_dir, f"{slug}.html")
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=out_dir, suffix=".tmp", delete=False
+        ) as output:
+            temp_path = output.name
+            output.write(html)
+        os.replace(temp_path, html_path)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            os.unlink(temp_path)
 
     print(f"OK:{html_path}:{info.get('totalPosts',0)}:{info.get('relevantPosts',0)}")
 
