@@ -158,7 +158,7 @@ def main():
     df["created_date"] = pd.to_datetime(df["created_date"])
     df["group_id"] = pd.to_numeric(df["group_id"], errors="coerce").astype("Int64")
 
-    js_str, info = compute_mod.compute_all(df, skip_llm=args.no_llm)
+    js_str, info = compute_mod.compute_all(df, skip_llm=args.no_llm, report_slug=args.slug)
 
     payload = extract_payloads(js_str)
     d1 = payload.get("d1") or {}

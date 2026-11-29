@@ -471,7 +471,18 @@ Constraints:
 """
 
 
-def _call_claude(title: str, payload: dict, api_key: str) -> dict | None:
+def _record_report_usage(report_slug: str, question: str, response) -> None:
+    if not report_slug or getattr(response, "usage", None) is None:
+        return
+    try:
+        from backend.billing import record_report_usage
+
+        record_report_usage(report_slug, question, response)
+    except Exception as error:
+        print(f"  [insight] could not log API usage: {error}", file=sys.stderr)
+
+
+def _call_claude(title: str, payload: dict, api_key: str, report_slug: str = "", question: str = "") -> dict | None:
     """Make one LLM call. Returns dict or None on failure."""
     try:
         from anthropic import Anthropic
@@ -515,6 +526,7 @@ def _call_claude(title: str, payload: dict, api_key: str) -> dict | None:
                     {"role": "user", "content": user_text},
                 ],
             )
+            _record_report_usage(report_slug, question, resp)
             text = "".join(
                 b.text for b in resp.content if getattr(b, "type", None) == "text"
             ).strip()
@@ -538,6 +550,8 @@ def generate_insights_for_all_qs(
     soa_rel: pd.DataFrame,
     aggregates: dict,
     skip_llm: bool = False,
+    *,
+    report_slug: str = "",
 ) -> tuple[dict, dict]:
     """
     Return (insights_dict, expert_insights_dict) for all 14 Q sections.
@@ -610,8 +624,8 @@ def generate_insights_for_all_qs(
     if pending:
         with ThreadPoolExecutor(max_workers=4) as pool:
             requests = [
-                pool.submit(_call_claude, title, payload, api_key)
-                for _, _, title, payload in pending
+                pool.submit(_call_claude, title, payload, api_key, report_slug, q_id)
+                for q_id, _, title, payload in pending
             ]
             for (q_id, key, _, _), request in zip(pending, requests):
                 structured = request.result()

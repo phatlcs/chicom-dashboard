@@ -76,7 +76,7 @@ def main():
 
     _sync_assets()
 
-    js_str, info = compute_mod.compute_all(df, skip_llm=not with_insights)
+    js_str, info = compute_mod.compute_all(df, skip_llm=not with_insights, report_slug=slug)
 
     # The visible "Insights & Recommendations" panel reads window.ExpertInsights,
     # not window.ChiComData.INSIGHTS (that one only feeds the disabled per-chart

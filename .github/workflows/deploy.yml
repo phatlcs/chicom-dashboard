@@ -72,6 +72,7 @@ jobs:
           sudo dnf install -y python3-pip
           python3 -m pip install --user --upgrade pip
           python3 -m pip install --user -r /home/ec2-user/app/backend/requirements.txt
+          python3.9 ~/app/backend/billing.py
           cd ~/app/nextjs
           npm install --production=false
           rm -rf .next

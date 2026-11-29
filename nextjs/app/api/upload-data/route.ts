@@ -5,10 +5,14 @@ import { promisify } from 'node:util'
 import { writeFileSync, unlinkSync, existsSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
+import { acquireReport, releaseReport, reportBusy } from '@/lib/report-generation'
 
 const runFile = promisify(execFile)
 
 export async function POST(req: NextRequest) {
+  if (!acquireReport()) {
+    return NextResponse.json({ error: reportBusy }, { status: 409 })
+  }
   let tmpPath = ''
   try {
     const form = await req.formData()
@@ -57,6 +61,7 @@ export async function POST(req: NextRequest) {
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 })
   } finally {
+    releaseReport()
     if (tmpPath && existsSync(tmpPath)) {
       try { unlinkSync(tmpPath) } catch {}
     }

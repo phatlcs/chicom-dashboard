@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
     .replace(/[^a-zA-Z0-9À-ỹà-ỳ\u00C0-\u017F \-/.,()]/g, ' ')
     .trim()
     .slice(0, 80)
-  const withInsights = body.insights !== false
+  const withInsights = body.insights === true
 
   if (!start || !end || !slug) {
     return NextResponse.json({ error: 'start, end, slug required' }, { status: 400 })

@@ -351,7 +351,7 @@ def _thread_id_source(frame: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def compute_all(df: pd.DataFrame, skip_llm: bool = False):
+def compute_all(df: pd.DataFrame, skip_llm: bool = False, *, report_slug: str = ""):
     """
     df: raw DataFrame from uploaded CSV (or from file).
     skip_llm: skip the per-Q LLM analyst paragraphs (INSIGHTS comes back all-None) —
@@ -1029,7 +1029,8 @@ def compute_all(df: pd.DataFrame, skip_llm: bool = False):
     try:
         from insights import generate_insights_for_all_qs
         insights, expert_insights = generate_insights_for_all_qs(
-            rel_for_sampling, soa_rel_for_sampling, insight_aggregates, skip_llm=skip_llm,
+            rel_for_sampling, soa_rel_for_sampling, insight_aggregates,
+            skip_llm=skip_llm, report_slug=report_slug,
         )
     except Exception as e:
         import sys as _sys

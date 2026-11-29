@@ -4,7 +4,9 @@ import { useState, useRef, useEffect } from 'react'
 
 export default function GenerateReportPage() {
   const [formData, setFormData] = useState({ name: '', timeStart: '', timeEnd: '' })
+  const [withInsights, setWithInsights] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [serverBusy, setServerBusy] = useState<boolean | null>(null)
   const [createError, setCreateError] = useState<string | null>(null)
 
   const fileRef = useRef<HTMLInputElement>(null)
@@ -17,8 +19,31 @@ export default function GenerateReportPage() {
   const [exportError, setExportError] = useState<string | null>(null)
   const [exportResult, setExportResult] = useState<{ rows: number; filename: string } | null>(null)
 
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    async function refreshAvailability() {
+      try {
+        const response = await fetch('/api/pages', { cache: 'no-store', signal: controller.signal })
+        if (response.ok) setServerBusy((await response.json()).busy === true)
+      } catch {
+        // The API enforces the lock even if availability cannot be refreshed.
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(refreshAvailability, 3000)
+      }
+    }
+    void refreshAvailability()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [])
+
+  const operationBusy = serverBusy !== false || creating || uploading
+
   async function handleCreateReport(e: React.FormEvent) {
     e.preventDefault()
+    if (operationBusy) return
     setCreating(true)
     setCreateError(null)
 
@@ -26,12 +51,14 @@ export default function GenerateReportPage() {
       const res = await fetch('/api/pages/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: formData.name, timeStart: formData.timeStart, timeEnd: formData.timeEnd, filters: {} }),
+        body: JSON.stringify({ ...formData, insights: withInsights }),
       })
       const data = await res.json()
-      if (data.status === 'success') {
-        window.location.href = `/api/report/${data.slug}`
+      if (res.status === 202) {
+        setServerBusy(true)
+        window.location.href = '/?tab=custom'
       } else {
+        if (res.status === 409) setServerBusy(true)
         setCreateError(data.message || 'Failed to create report')
       }
     } catch (err) {
@@ -43,6 +70,7 @@ export default function GenerateReportPage() {
 
   async function handleUpload(e: React.FormEvent) {
     e.preventDefault()
+    if (operationBusy) return
     const file = fileRef.current?.files?.[0]
     if (!file) return
     setUploading(true)
@@ -60,6 +88,7 @@ export default function GenerateReportPage() {
         setUploadResult(data)
         if (fileRef.current) fileRef.current.value = ''
       } else {
+        if (res.status === 409) setServerBusy(true)
         setUploadError(data.error || 'Upload failed')
       }
     } catch (err) {
@@ -128,11 +157,17 @@ export default function GenerateReportPage() {
       </div>
 
       <div className="flex flex-col gap-6">
+        {serverBusy === null && <p role="status" className="text-sm text-gray-600">Checking availability…</p>}
+        {serverBusy === true && (
+          <p role="status" className="text-sm text-amber-800">
+            A report or upload is running. <a href="/?tab=custom" className="underline">View custom reports</a>
+          </p>
+        )}
 
         {/* Create Custom Report */}
         <div className={card}>
           <h2 className="text-lg font-bold text-gray-900 mb-1">Create Custom Report</h2>
-          <p className="text-sm text-gray-500 mb-4">Select a date range — AI insights included (~1–2 min)</p>
+          <p className="text-sm text-gray-500 mb-4">Select a date range for your report.</p>
 
           {createError && <div className="bg-red-50 text-red-700 p-4 rounded mb-4 text-sm">{createError}</div>}
 
@@ -170,9 +205,21 @@ export default function GenerateReportPage() {
                 />
               </div>
             </div>
+            <label className="flex items-center gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                checked={withInsights}
+                onChange={e => setWithInsights(e.target.checked)}
+                aria-describedby="insights-usage-warning"
+              />
+              Generate AI insights
+            </label>
+            <p id="insights-usage-warning" className="text-sm text-amber-800">
+              Generating AI insights uses Anthropic API tokens and may incur charges.
+            </p>
             <button
               type="submit"
-              disabled={creating}
+              disabled={operationBusy}
               className="px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition font-medium disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {creating ? 'Creating report... (1–2 min)' : 'Create Report'}
@@ -268,7 +315,7 @@ export default function GenerateReportPage() {
             </div>
             <button
               type="submit"
-              disabled={uploading}
+              disabled={operationBusy}
               className="px-5 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition font-medium disabled:opacity-50 whitespace-nowrap"
             >
               {uploading ? 'Uploading...' : 'Upload Data'}

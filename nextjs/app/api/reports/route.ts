@@ -1,37 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { readFileSync, writeFileSync, existsSync } from 'fs'
-import { join } from 'path'
+import { loadCustomReports, saveCustomReports } from '@/lib/custom-reports'
 
 export const dynamic = 'force-dynamic'
 
-const REPORTS_FILE = join(process.cwd(), 'data', 'reports.json')
-
-function loadReports() {
-  try {
-    if (existsSync(REPORTS_FILE)) {
-      return JSON.parse(readFileSync(REPORTS_FILE, 'utf-8'))
-    }
-  } catch {}
-  return []
-}
-
-function saveReports(reports: any[]) {
-  const { mkdirSync } = require('fs')
-  mkdirSync(join(process.cwd(), 'data'), { recursive: true })
-  writeFileSync(REPORTS_FILE, JSON.stringify(reports, null, 2))
-}
-
 export async function GET() {
-  return NextResponse.json(loadReports())
+  return NextResponse.json(loadCustomReports())
 }
 
 export async function POST(req: NextRequest) {
   const body = await req.json()
-  const reports = loadReports()
+  const reports = loadCustomReports()
   // Upsert by slug
-  const idx = reports.findIndex((r: any) => r.slug === body.slug)
+  const idx = reports.findIndex(report => report.slug === body.slug)
+  if (reports[idx]?.status === 'PENDING') {
+    return NextResponse.json({ error: 'This report is still pending.' }, { status: 409 })
+  }
   if (idx >= 0) reports[idx] = body
   else reports.unshift(body)
-  saveReports(reports)
+  saveCustomReports(reports)
   return NextResponse.json({ ok: true })
 }

@@ -1,14 +1,20 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 const runFile = promisify(execFile)
-const state = globalThis as typeof globalThis & { agsReportRunning?: boolean }
+const state = globalThis as typeof globalThis & { agsReportRunning?: boolean; agsReportProcess?: string }
 
-export const reportBusy = 'A report is already being generated. Please wait for it to finish.'
+export const reportProcess = state.agsReportProcess ??= randomUUID()
+export const reportBusy = 'A report or data upload is already running. Please wait for it to finish.'
+
+export function reportOperationRunning() {
+  return state.agsReportRunning === true
+}
 
 export function acquireReport() {
-  if (state.agsReportRunning) return false
+  if (reportOperationRunning()) return false
   state.agsReportRunning = true
   return true
 }

@@ -85,6 +85,13 @@ export default function Sidebar() {
                   </Link>
                 </li>
                 <li>
+                  <Link href="/billings">
+                    <span className={`block px-4 py-2 rounded-lg transition ${pathname === '/billings' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`} onClick={() => setIsOpen(false)}>
+                      Billings
+                    </span>
+                  </Link>
+                </li>
+                <li>
                   <Link href="/admin/users">
                     <span className={`block px-4 py-2 rounded-lg transition ${pathname === '/admin/users' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`} onClick={() => setIsOpen(false)}>
                       Manage Users

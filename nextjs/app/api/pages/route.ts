@@ -1,18 +1,13 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
-import { join } from 'path'
 import { NextRequest } from 'next/server'
+import { loadCustomReports, saveCustomReports } from '@/lib/custom-reports'
+import { reportOperationRunning } from '@/lib/report-generation'
 
 export const dynamic = 'force-dynamic'
 
-const REPORTS_FILE = join(process.cwd(), 'data', 'reports.json')
-
 export async function GET() {
   try {
-    if (!existsSync(REPORTS_FILE)) {
-      return Response.json({ status: 'success', pages: [] })
-    }
-    const reports: any[] = JSON.parse(readFileSync(REPORTS_FILE, 'utf-8'))
-    const pages = reports.map((r: any) => ({
+    const reports = loadCustomReports()
+    const pages = reports.map(r => ({
       id: r.slug,
       slug: r.slug,
       name: r.name ?? r.slug,
@@ -23,10 +18,11 @@ export async function GET() {
       relevantPosts: r.relevantPosts ?? null,
       status: r.status ?? 'ACTIVE',
       createdAt: r.createdAt ?? null,
+      error: r.error ?? null,
     }))
-    return Response.json({ status: 'success', pages })
+    return Response.json({ status: 'success', pages, busy: reportOperationRunning() })
   } catch {
-    return Response.json({ status: 'success', pages: [] })
+    return Response.json({ error: 'Could not load custom reports' }, { status: 500 })
   }
 }
 
@@ -36,13 +32,11 @@ export async function DELETE(req: NextRequest) {
     return Response.json({ error: 'Invalid slug' }, { status: 400 })
   }
   try {
-    if (!existsSync(REPORTS_FILE)) {
-      return Response.json({ status: 'success' })
+    const reports = loadCustomReports()
+    if (reports.some(report => report.slug === slug && report.status === 'PENDING')) {
+      return Response.json({ error: 'This report is still pending.' }, { status: 409 })
     }
-    const reports: any[] = JSON.parse(readFileSync(REPORTS_FILE, 'utf-8'))
-    const filtered = reports.filter((r: any) => r.slug !== slug)
-    mkdirSync(join(process.cwd(), 'data'), { recursive: true })
-    writeFileSync(REPORTS_FILE, JSON.stringify(filtered, null, 2))
+    saveCustomReports(reports.filter(report => report.slug !== slug))
     return Response.json({ status: 'success' })
   } catch (e: any) {
     return Response.json({ error: e.message }, { status: 500 })

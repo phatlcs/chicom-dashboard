@@ -34,7 +34,7 @@ function slugify(name: string): string {
 
 export default function GenerateReportV2Page() {
   const [form, setForm] = useState({ name: '', timeStart: '', timeEnd: '', slug: '' })
-  const [insights, setInsights] = useState(true)
+  const [insights, setInsights] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<GenResult | null>(null)
@@ -166,9 +166,12 @@ export default function GenerateReportV2Page() {
               </div>
             </div>
             <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
-              <input type="checkbox" checked={insights} onChange={e => setInsights(e.target.checked)} />
-              Generate LLM insights (adds ~1–2 min; uncheck for fast compute-only)
+              <input type="checkbox" checked={insights} onChange={e => setInsights(e.target.checked)} aria-describedby="insights-usage-warning" />
+              Generate AI insights (adds processing time)
             </label>
+            <p id="insights-usage-warning" className="text-sm text-amber-800">
+              Generating AI insights uses Anthropic API tokens and may incur charges.
+            </p>
             <button
               type="submit"
               disabled={generating}
