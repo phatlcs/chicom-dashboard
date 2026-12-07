@@ -27,6 +27,7 @@ const OFFICIAL_REPORTS = [
   { slug: 'aug-2026',  label: 'August 2026',           period: 'Aug 1 – Aug 31, 2026',      url: '/report/aug-2026' },
   { slug: 'sep-2026',  label: 'September 2026',        period: 'Sep 1 – Sep 30, 2026',      url: '/report/sep-2026' },
   { slug: 'oct-2026',  label: 'October 2026',          period: 'Oct 1 – Oct 31, 2026',      url: '/report/oct-2026' },
+  { slug: 'nov-2026',  label: 'November 2026',         period: 'Nov 1 – Nov 30, 2026',      url: '/report/nov-2026' },
 ]
 
 export default function HomePage() {

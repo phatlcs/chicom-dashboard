@@ -13,6 +13,7 @@ const UNSORTED_REPORTS = [
   { slug: 'aug-2026', label: 'August 2026', created: 1785542400000, url: '/report/aug-2026' },
   { slug: 'sep-2026', label: 'September 2026', created: 1788220800000, url: '/report/sep-2026' },
   { slug: 'oct-2026', label: 'October 2026', created: 1790812800000, url: '/report/oct-2026' },
+  { slug: 'nov-2026', label: 'November 2026', created: Date.UTC(2026, 10, 1), url: '/report/nov-2026' },
   // Note: 'overview' report is hidden from this list - only accessible via /overview page
 ]
 
