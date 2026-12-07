@@ -117,8 +117,8 @@ def generate_report(start, end, slug, *, with_insights=False, out_dir=None, requ
         f"window.D = window.ChiComData;\n"
         f"window.D2 = window.ChiComData2;\n"
         f"window.ExpertInsights = {expert_json};\n"
-        f"{macro_assignment(macro_evidence)}\n"
-        f"</script>"
+        + (macro_assignment(macro_evidence) + "\n" if macro_evidence else "")
+        + "</script>"
     )
     html = template.replace(
         "<script>\n  // Expose globals so JSX files can access D and D2 without relying on\n"
@@ -138,8 +138,12 @@ def generate_report(start, end, slug, *, with_insights=False, out_dir=None, requ
 
 
 def macro_assignment(evidence):
-    data = json.dumps(evidence or {}, ensure_ascii=True).replace("<", "\\u003c")
-    return f"window.ReportMacroEvidence = {data};"
+    explainability = {
+        question: {"evidence": entry["macroRealityEvidence"], "insight": entry["relevantFactsForBoost"]}
+        for question, entry in evidence.items()
+    }
+    data = json.dumps(explainability, ensure_ascii=True).replace("<", "\\u003c")
+    return f"window.Explainability = {data};"
 
 
 def write_report_html(html_path, html):

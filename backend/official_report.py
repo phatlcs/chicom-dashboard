@@ -61,7 +61,8 @@ def main():
         try:
             html = report.read_text(encoding="utf-8")
             assignment = macro_assignment(evidence)
-            html, count = re.subn(r"^window\.ReportMacroEvidence = .*;$", lambda _: assignment, html, count=1, flags=re.M)
+            pattern = r"^window\.(?:Explainability|ReportMacroEvidence) = (?:\{[^\n]*\};|\{\n.*?^\};)$"
+            html, count = re.subn(pattern, lambda _: assignment, html, count=1, flags=re.M | re.S)
             if not count:
                 html, count = re.subn(r"^window\.ExpertInsights = .*;$", lambda m: m[0] + "\n" + assignment, html, count=1, flags=re.M)
             if not count:

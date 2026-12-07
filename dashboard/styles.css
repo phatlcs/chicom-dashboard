@@ -549,25 +549,3 @@ body { padding-left: 48px; }
   /* Anchor rail */
   .anchor-grid { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row; }
 }
-
-
-.question-macro {
-  display: grid;
-  gap: 12px;
-  margin-top: 16px;
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  color: var(--text-2);
-}
-
-.question-macro h3 {
-  color: var(--text);
-  font-size: 13px;
-  margin: 0 0 4px;
-}
-
-.question-macro p {
-  margin: 0;
-  white-space: pre-wrap;
-}
