@@ -46,7 +46,15 @@ def main():
 
     start, end, slug = sys.argv[1], sys.argv[2], sys.argv[3]
     with_insights = len(sys.argv) > 4 and sys.argv[4] == "insights"
+    try:
+        path, info = generate_report(start, end, slug, with_insights=with_insights)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        sys.exit(2)
+    print(f"OK:{path}:{info['totalPosts']}:{info['relevantPosts']}")
 
+
+def generate_report(start, end, slug, *, with_insights=False, out_dir=None, require_insights=False, macro_evidence=None):
     with closing(psycopg2.connect(dbname="chicom_dashboard", user="postgres", host="localhost")) as conn:
         # A server-side cursor transfers batches without retaining the full
         # result in libpq while pandas builds the report frame.
@@ -66,8 +74,7 @@ def main():
     del rows
 
     if df.empty:
-        print(f"No data for {start} to {end}", file=sys.stderr)
-        sys.exit(2)
+        raise ValueError(f"No data for {start} to {end}")
 
     df["created_date"] = pd.to_datetime(df["created_date"])
     # compute.py's SOA_IDS/EC_IDS are plain ints — group_id must match that type,
@@ -83,6 +90,12 @@ def main():
     # AI Insight box — see shell.jsx's SHOW_INSIGHT flag). Reuse the same LLM
     # output for both so the panel actually shows something when insights run.
     insights = info.get('insights') or {}
+    if require_insights:
+        from insights import Q_SPECS
+
+        missing = [question for question, *_ in Q_SPECS if not (insights.get(question) or {}).get('findings')]
+        if missing:
+            raise ValueError(f"Missing insights for {', '.join(missing)}")
     expert_json = json.dumps({k: v for k, v in insights.items() if v}, ensure_ascii=False)
 
     # Load the HTML template. On EC2 CI rsyncs nextjs/public/ → ~/app/public/,
@@ -104,6 +117,7 @@ def main():
         f"window.D = window.ChiComData;\n"
         f"window.D2 = window.ChiComData2;\n"
         f"window.ExpertInsights = {expert_json};\n"
+        f"{macro_assignment(macro_evidence)}\n"
         f"</script>"
     )
     html = template.replace(
@@ -117,13 +131,24 @@ def main():
 
     # Write to nextjs/public/ — that's the directory Next.js actually serves
     # static files from at runtime (pm2 runs `npm start` with cwd app/nextjs)
-    out_dir = os.path.join(ROOT, "nextjs", "public")
-    os.makedirs(out_dir, exist_ok=True)
+    out_dir = out_dir or os.path.join(ROOT, "nextjs", "public")
     html_path = os.path.join(out_dir, f"{slug}.html")
+    write_report_html(html_path, html)
+    return html_path, info
+
+
+def macro_assignment(evidence):
+    data = json.dumps(evidence or {}, ensure_ascii=True).replace("<", "\\u003c")
+    return f"window.ReportMacroEvidence = {data};"
+
+
+def write_report_html(html_path, html):
+    directory = os.path.dirname(html_path)
+    os.makedirs(directory, exist_ok=True)
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=out_dir, suffix=".tmp", delete=False
+            mode="w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False
         ) as output:
             temp_path = output.name
             output.write(html)
@@ -133,7 +158,6 @@ def main():
         if temp_path is not None:
             os.unlink(temp_path)
 
-    print(f"OK:{html_path}:{info.get('totalPosts',0)}:{info.get('relevantPosts',0)}")
 
 if __name__ == "__main__":
     main()

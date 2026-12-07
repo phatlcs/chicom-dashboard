@@ -542,10 +542,30 @@ function Section({ id, num, title, scope, soaOnly, children }) {
       {children}
       <ExpertInsightPanel qId={id} />
       <ExplainabilityPanel qId={id} />
+      <QuestionMacroEvidence question={id} />
     </section>
   );
 }
 window.Section = Section;
+
+function QuestionMacroEvidence({ question }) {
+  const evidence = window.ReportMacroEvidence?.[question];
+  if (!evidence) return null;
+  const blocks = [
+    ['Macro reality evidence', evidence.macroRealityEvidence],
+    ['Relevant facts for Boost', evidence.relevantFactsForBoost],
+  ];
+  return (
+    <aside aria-label={question + ' macro context'} className="question-macro">
+      {blocks.map(([heading, text]) => (
+        <div key={heading}>
+          <h3>{heading}</h3>
+          <p>{text}</p>
+        </div>
+      ))}
+    </aside>
+  );
+}
 
 // ── Expert Insight Panel ────────────────────────────────────────────────
 // Renders the manually-curated "Insights & Recommendations" block for a Q,
